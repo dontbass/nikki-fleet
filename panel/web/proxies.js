@@ -7,14 +7,18 @@
 const PX_TEST_URL = "https://www.gstatic.com/generate_204", PX_TIMEOUT = 5000;
 const PX_SELECTABLE = {Selector:true, URLTest:true, Fallback:true}; // URLTest/Fallback: pin a node (mihomo "fixed")
 const PX_GTYPE = {Selector:"ручной", URLTest:"самый быстрый", Fallback:"первый живой", LoadBalance:"балансировка", Relay:"цепочка"};
+// GLOBAL is mihomo's built-in selector: it routes traffic only in mode: global.
+// It is listed last (first in global mode) and starts collapsed in rule mode.
+const PX_GLOBAL = "GLOBAL";
+const pxGroup = (n, p) => ({name:n, type:p.type, now:p.now||"", fixed:p.fixed||"", all:p.all, hidden:!!p.hidden, icon:p.icon||"", test_url:p.testUrl||""});
 
 function pxFromMihomo(px){
-  px = px || {}; const order = {}; (px.GLOBAL?.all || []).forEach((n,i) => order[n] = i);
+  px = px || {}; const order = {}; (px.GLOBAL?.all || []).forEach((n,i) => order[n] = i); order[PX_GLOBAL] = 2e5;
   const nodes = {}, groups = [];
   for(const [n,p] of Object.entries(px)){
     const h = p.history || [];
     nodes[n] = {t:p.type, u:!!p.udp, d:h.length ? h[h.length-1].delay : null, a:p.alive};
-    if(Array.isArray(p.all) && n !== "GLOBAL") groups.push({name:n, type:p.type, now:p.now||"", fixed:p.fixed||"", all:p.all, hidden:!!p.hidden, icon:p.icon||"", test_url:p.testUrl||""});
+    if(Array.isArray(p.all)) groups.push(pxGroup(n, p));
   }
   groups.sort((a,b) => (order[a.name] ?? 1e5) - (order[b.name] ?? 1e5));
   return {ok:true, mode:"", groups, nodes, providers:null};
@@ -58,6 +62,11 @@ function tabProxies(body, r){
         if(!x.ok) throw new Error(x.error || ("mihomo API: HTTP " + x.code));
         d = pxFromMihomo(x.data?.proxies);
       }
+      // agents before 0.1.34 leave GLOBAL out of "proxies": fetch it separately (read-only GET)
+      if(!d.groups.some(g => g.name === PX_GLOBAL)){
+        try{ const x = await cmd(r.id, "mihomo.api", {method:"GET", path:"/proxies/" + PX_GLOBAL});
+          if(x.ok && Array.isArray(x.data?.all)) d.groups.push(pxGroup(PX_GLOBAL, x.data)); }catch(e){}
+      }
       P.data = d;
     }catch(e){ $("#pxBody").innerHTML = `<div class="note err">${esc(e.message)}</div>`; P.busy = false; return; }
     P.busy = false; draw();
@@ -94,18 +103,22 @@ function tabProxies(body, r){
   }
 
   function drawGroups(){
-    const d = P.data, q = P.q;
+    const d = P.data, q = P.q, glob = d.mode === "global";
     let gs = d.groups.filter(g => !g.hidden);
+    // GLOBAL: last in rule/direct mode, first in global mode (it is what carries the traffic then)
+    gs.sort((a, b) => (a.name === PX_GLOBAL) - (b.name === PX_GLOBAL));
+    if(glob) gs.sort((a, b) => (b.name === PX_GLOBAL) - (a.name === PX_GLOBAL));
+    P.defOpen = {}; gs.forEach((g, i) => P.defOpen[g.name] = g.name === PX_GLOBAL ? glob : i < 3);
     if(q) gs = gs.filter(g => g.name.toLowerCase().includes(q) || g.all.some(n => n.toLowerCase().includes(q)));
     if(!gs.length) return `<div class="note">${q ? "Ничего не найдено" : "В конфиге нет групп прокси"}</div>`;
-    return gs.map((g, i) => {
-      const open = P.open[g.name] ?? (i < 3), all = g.all, alive = all.filter(n => { const x = delayOf(n); return x > 0; }).length;
+    return gs.map(g => {
+      const open = P.open[g.name] ?? P.defOpen[g.name], all = g.all, alive = all.filter(n => { const x = delayOf(n); return x > 0; }).length;
       const ms = q && !g.name.toLowerCase().includes(q) ? members(all) : (q ? all.slice() : members(all));
       const chain = chainOf(g);
       return `<section class="panel pxg">
         <div class="pxgh">
           <button class="pxtog" data-pxopen="${esc(g.name)}" aria-expanded="${open}"><span class="chev">${open ? "▾" : "▸"}</span><b>${esc(g.name)}</b>
-            <span class="pill">${esc(PX_GTYPE[g.type] || g.type)}</span><span class="small muted">${alive}/${all.length}</span></button>
+            <span class="pill">${esc(PX_GTYPE[g.type] || g.type)}</span>${g.name === PX_GLOBAL && !glob ? `<span class="pill" title="Встроенная группа mihomo. Трафик через неё идёт только в режиме global; сейчас режим «${esc(d.mode || "rule")}», действуют правила">только для режима global</span>` : ""}<span class="small muted">${alive}/${all.length}</span></button>
           <span class="pxnow small">${chain.length ? chain.map(fname).join(" → ") : "—"}${g.fixed ? ` <span class="pill warn" title="Автовыбор отключён: узел закреплён вручную">закреплён</span>${edit ? ` <button class="ghost small" data-pxunfix="${esc(g.name)}">открепить</button>` : ""}` : ""}</span>
           <span class="grow"></span>
           ${pxDelay(delayOf(g.name))}
@@ -143,7 +156,7 @@ function tabProxies(body, r){
   function draw(){
     const el = $("#pxBody"); if(!el || !P.data) return;
     body.querySelectorAll("[data-pxview]").forEach(b => b.setAttribute("aria-selected", b.dataset.pxview === P.view));
-    el.innerHTML = (P.data.mode === "global" ? `<div class="note">mihomo в режиме <b>global</b>: весь трафик идёт через группу GLOBAL, правила не действуют.</div>` : "")
+    el.innerHTML = (P.data.mode === "global" ? `<div class="note">mihomo в режиме <b>global</b>: весь трафик идёт через группу GLOBAL (она первая в списке), правила не действуют.</div>` : "")
       + (P.legacy ? `<div class="note small">На роутере старая версия nikki-fleet — данные загружаются полностью, без списка подписок. Обновите nikki-fleet на вкладке «Обзор».</div>` : "")
       + (P.view === "providers" ? drawProviders() : drawGroups());
   }
@@ -178,8 +191,8 @@ function tabProxies(body, r){
     const t = e.target;
     const v = t.closest("[data-pxview]"); if(v){ P.view = v.dataset.pxview; pxStore("view", P.view); return draw(); }
     const o = t.closest("[data-pxopen]");
-    if(o){ const k = o.dataset.pxopen, idx = P.data.groups.findIndex(x => x.name === k);
-      P.open[k] = !(P.open[k] ?? (!k.startsWith("p:") && idx >= 0 && idx < 3)); pxStore("open:" + r.id, P.open); return draw(); }
+    if(o){ const k = o.dataset.pxopen;
+      P.open[k] = !(P.open[k] ?? (!k.startsWith("p:") && !!P.defOpen?.[k])); pxStore("open:" + r.id, P.open); return draw(); }
     const nt = t.closest("[data-pxtest]"); if(nt){ e.stopPropagation(); return testNode(nt.dataset.pxtest); }
     const gt = t.closest("[data-pxgtest]"); if(gt){ await testGroup(gt.dataset.pxgtest); return draw(); }
     const uf = t.closest("[data-pxunfix]");
@@ -217,7 +230,8 @@ function tabProxies(body, r){
   $("#pxReload").onclick = load;
   $("#pxTestAll").onclick = async e => {
     const b = e.currentTarget; b.disabled = true;
-    const gs = P.data?.groups.filter(g => !g.hidden && g.type !== "Relay") || [];
+    // GLOBAL lists every group and node: testing it would repeat all the other checks
+    const gs = P.data?.groups.filter(g => !g.hidden && g.type !== "Relay" && g.name !== PX_GLOBAL) || [];
     for(let i = 0; i < gs.length; i++){ b.textContent = `⚡ ${i+1}/${gs.length}`; await testGroup(gs[i].name); draw(); }
     b.disabled = false; b.textContent = "⚡ Проверить все";
   };

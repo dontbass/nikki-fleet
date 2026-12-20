@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 include $(TOPDIR)/rules.mk
 
-PKG_VERSION:=0.1.33
+PKG_VERSION:=0.1.34
 PKG_RELEASE:=1
 # translations get the app version (luci.mk would derive it from git, which is
 # not available in the release build and yields "0")

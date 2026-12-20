@@ -5,7 +5,7 @@
 
 import { readfile, writefile, popen, stat, lsdir, mkdir, unlink, rename, chmod } from 'fs';
 
-export const VERSION = '0.1.33';
+export const VERSION = '0.1.34';
 
 // NF_ROOT lets tests run against a fake filesystem root.
 const ROOT = getenv('NF_ROOT') ?? '';
@@ -536,6 +536,7 @@ echo "== done (exit $rc) $(date)"
 
 // Compact view of /proxies for the panel's group manager: groups in config
 // order (as listed in GLOBAL) and every proxy's type, UDP flag and last delay.
+// GLOBAL itself (mihomo's built-in selector, used only in mode: global) goes last.
 export function proxies() {
 	const r = api('GET', '/proxies', null, 15);
 	if (!r.ok)
@@ -550,10 +551,11 @@ export function proxies() {
 		const h = p.history;
 		nodes[n] = { t: p.type, u: !!p.udp, d: type(h) == 'array' && length(h) ? h[length(h) - 1]?.delay : null,
 			a: p.alive };
-		if (type(p.all) == 'array' && n != 'GLOBAL')
+		if (type(p.all) == 'array')
 			push(groups, { name: n, type: p.type, now: p.now ?? '', fixed: p.fixed ?? '', all: p.all,
 				hidden: !!p.hidden, icon: p.icon ?? '', test_url: p.testUrl ?? '' });
 	}
+	order.GLOBAL = 200000;
 	sort(groups, (a, b) => (order[a.name] ?? 100000) - (order[b.name] ?? 100000));
 	const providers = [];
 	const pp = api('GET', '/providers/proxies', null, 15);
@@ -718,16 +720,20 @@ function status_details(out) {
 	for (let n in (px.data?.proxies?.GLOBAL?.all ?? []))
 		order[n] = i++;
 	sort(out.groups, (a, b) => (order[a.name] ?? 100000) - (order[b.name] ?? 100000));
-	if (length(out.groups)) {
+	// in mode: global all traffic goes through GLOBAL, not the first group
+	const cf = api('GET', '/configs', null, 3);
+	const head = cf.data?.mode == 'global' && px.data?.proxies?.GLOBAL
+		? { name: 'GLOBAL', now: px.data.proxies.GLOBAL.now } : out.groups[0];
+	if (head) {
 		const chain = [];
-		let cur = out.groups[0].now;
+		let cur = head.now;
 		while (cur && length(chain) < 8) {
 			push(chain, cur);
 			const g = px.data.proxies[cur];
 			cur = type(g?.all) == 'array' ? g.now : null;
 		}
 		const last = length(chain) ? px.data.proxies[chain[length(chain) - 1]]?.history : null;
-		out.exit = { group: out.groups[0].name, chain: chain,
+		out.exit = { group: head.name, chain: chain,
 			delay: type(last) == 'array' && length(last) ? last[length(last) - 1]?.delay : null };
 	}
 	const cn = api('GET', '/connections', null, 5);
